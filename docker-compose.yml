@@ -1,0 +1,168 @@
+services:
+  # PostgreSQL Database
+  db:
+    image: postgres:15-alpine
+    container_name: notification_db
+    environment:
+      POSTGRES_DB: notification_db
+      POSTGRES_USER: notification_user
+      POSTGRES_PASSWORD: notification_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U notification_user -d notification_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - notification_network
+
+  # RabbitMQ Message Queue
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    container_name: notification_rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - notification_network
+
+  # Redis Cache
+  redis:
+    image: redis:7-alpine
+    container_name: notification_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - notification_network
+
+  # API Service
+  api-service:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    container_name: notification_api
+    ports:
+      - "8000:8000"
+    environment:
+      # Database
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_NAME: notification_db
+      DB_USER: notification_user
+      DB_PASSWORD: notification_password
+      # RabbitMQ
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: guest
+      RABBITMQ_PASSWORD: guest
+      RABBITMQ_VHOST: /
+      # Redis
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      # API
+      API_PORT: 8000
+      API_HOST: 0.0.0.0
+      # Rate Limiter
+      RATE_LIMIT_REQUESTS: 5
+      RATE_LIMIT_WINDOW_MS: 60000
+      # Circuit Breaker
+      CIRCUIT_BREAKER_FAILURE_THRESHOLD: 5
+      CIRCUIT_BREAKER_RESET_TIMEOUT_MS: 60000
+      CIRCUIT_BREAKER_HALF_OPEN_MAX_RETRIES: 3
+      # Mock Provider
+      MOCK_PROVIDER_FAILURE_RATE: 0.5
+      # Logging
+      LOG_LEVEL: info
+      NODE_ENV: production
+    depends_on:
+      db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    networks:
+      - notification_network
+    restart: unless-stopped
+
+  # Consumer Service
+  consumer-service:
+    build:
+      context: .
+      dockerfile: Dockerfile.consumer
+    container_name: notification_consumer
+    environment:
+      # Database
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_NAME: notification_db
+      DB_USER: notification_user
+      DB_PASSWORD: notification_password
+      # RabbitMQ
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: guest
+      RABBITMQ_PASSWORD: guest
+      RABBITMQ_VHOST: /
+      # Consumer
+      CONSUMER_WORKER_COUNT: 5
+      # Circuit Breaker
+      CIRCUIT_BREAKER_FAILURE_THRESHOLD: 5
+      CIRCUIT_BREAKER_RESET_TIMEOUT_MS: 60000
+      CIRCUIT_BREAKER_HALF_OPEN_MAX_RETRIES: 3
+      # Mock Provider
+      MOCK_PROVIDER_FAILURE_RATE: 0.5
+      # Logging
+      LOG_LEVEL: info
+      NODE_ENV: production
+    depends_on:
+      db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/app/healthcheck.sh"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    networks:
+      - notification_network
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  rabbitmq_data:
+  redis_data:
+
+networks:
+  notification_network:
+    driver: bridge
